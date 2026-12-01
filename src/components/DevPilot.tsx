@@ -26,7 +26,6 @@ import {
   LoaderCircle,
   LogIn,
   LogOut,
-  Menu,
   Moon,
   MoreHorizontal,
   PanelLeftOpen,
@@ -204,13 +203,13 @@ export default function DevPilot() {
   const [query, setQuery] = useState("");
   const [showCapture, setShowCapture] = useState(false);
   const [captureTitle, setCaptureTitle] = useState("");
-  const [captureProject, setCaptureProject] = useState("");
+  const [captureProjectIds, setCaptureProjectIds] = useState<string[]>([]);
+  const [captureProjectSearch, setCaptureProjectSearch] = useState("");
   const [captureStatus, setCaptureStatus] = useState<TaskStatus>("inbox");
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [showReleaseForm, setShowReleaseForm] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
-  const [mobileNav, setMobileNav] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [projectMenuId, setProjectMenuId] = useState<string | null>(null);
@@ -256,6 +255,11 @@ export default function DevPilot() {
     content: "",
   });
   const [sessionNote, setSessionNote] = useState("");
+  const openCapture = useCallback((initialProjectId = "") => {
+    setCaptureProjectIds(initialProjectId ? [initialProjectId] : []);
+    setCaptureProjectSearch("");
+    setShowCapture(true);
+  }, []);
 
   useEffect(() => {
     try {
@@ -314,7 +318,6 @@ export default function DevPilot() {
       if (previousView === view) return;
       skipRoutePushRef.current = true;
       setView(previousView);
-      setMobileNav(false);
       setQuery("");
       setShowSearch(false);
       setAvatarMenuOpen(false);
@@ -592,7 +595,7 @@ export default function DevPilot() {
         setShowSearch((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setShowCapture(true);
+        openCapture();
       } else if (e.key === "Escape") {
         setShowCapture(false);
         setShowProjectForm(false);
@@ -600,11 +603,11 @@ export default function DevPilot() {
         setShowReview(false);
         setShowSearch(false);
         setSelectedTask(null);
-      } else if (!typing && e.key.toLowerCase() === "n") setShowCapture(true);
+      } else if (!typing && e.key.toLowerCase() === "n") openCapture();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [openCapture]);
   useEffect(() => {
     if (toast) {
       const t = window.setTimeout(() => setToast(""), 3200);
@@ -631,6 +634,26 @@ export default function DevPilot() {
     (projectId: string | null) => data.projects.find((p) => p.id === projectId),
     [data.projects],
   );
+  const getTaskProjectIds = useCallback(
+    (task: Task) =>
+      task.projectIds?.length
+        ? task.projectIds
+        : task.projectId
+          ? [task.projectId]
+          : [],
+    [],
+  );
+  const getTaskProjects = useCallback(
+    (task: Task) =>
+      getTaskProjectIds(task)
+        .map((projectId) => getProject(projectId))
+        .filter((project): project is Project => Boolean(project)),
+    [getTaskProjectIds, getProject],
+  );
+  const getTaskProjectLabel = (task: Task) => {
+    const projects = getTaskProjects(task);
+    return projects.length ? projects.map((project) => project.name).join(", ") : "Personal";
+  };
   const updateTask = (taskId: string, patch: Partial<Task>) =>
     setData((d) => ({
       ...d,
@@ -703,13 +726,18 @@ export default function DevPilot() {
   };
   const capture = () => {
     if (!captureTitle.trim()) return;
-    const t = addTask(captureTitle, captureProject || null, {
+    const selectedProjectIds = captureProjectIds.filter((projectId) =>
+      data.projects.some((project) => project.id === projectId),
+    );
+    const t = addTask(captureTitle, selectedProjectIds[0] ?? null, {
+      projectIds: selectedProjectIds,
       status: captureStatus,
       dueDate: captureDueDate,
     });
     setCaptureTitle("");
     setCaptureDueDate("");
-    setCaptureProject("");
+    setCaptureProjectIds([]);
+    setCaptureProjectSearch("");
     setCaptureStatus("inbox");
     setShowCapture(false);
     notify(captureStatus === "inbox" ? "Added to your inbox" : "Task created");
@@ -1082,14 +1110,14 @@ export default function DevPilot() {
   const visibleTasks = useMemo(
     () =>
       data.tasks.filter((t) => {
-        const p = getProject(t.projectId);
+        const projects = getTaskProjects(t);
         const matchesProject =
-          selectedProject === "all" || t.projectId === selectedProject;
+          selectedProject === "all" || getTaskProjectIds(t).includes(selectedProject);
         const q = query.toLowerCase();
         const matchesQuery =
           !q ||
-          [t.title, t.description, t.nextAction, p?.name ?? ""].some((s) =>
-            s.toLowerCase().includes(q),
+          [t.title, t.description, t.nextAction, ...projects.map((project) => project.name)].some((value) =>
+            value.toLowerCase().includes(q),
           );
         const matchesView =
           view === "inbox"
@@ -1099,15 +1127,15 @@ export default function DevPilot() {
               : true;
         return matchesProject && matchesQuery && matchesView;
       }),
-    [data.tasks, selectedProject, query, view, getProject],
+    [data.tasks, selectedProject, query, view, getTaskProjectIds, getTaskProjects],
   );
   const projectTaskCounts = (projectId: string) => ({
     open: data.tasks.filter(
       (t) =>
-        t.projectId === projectId && !["done", "cancelled"].includes(t.status),
+        getTaskProjectIds(t).includes(projectId) && !["done", "cancelled"].includes(t.status),
     ).length,
     done: data.tasks.filter(
-      (t) => t.projectId === projectId && t.status === "done",
+      (t) => getTaskProjectIds(t).includes(projectId) && t.status === "done",
     ).length,
   });
   const overdue = data.tasks.filter(
@@ -1135,7 +1163,6 @@ export default function DevPilot() {
     return grouped;
   }, [data.tasks]);
   const selectedDateTasks = tasksByDueDate[calendarSelectedDate] ?? [];
-  const openTasks = data.tasks.filter((t) => !["done", "cancelled"].includes(t.status));
   const completedTasks = data.tasks.filter((t) => t.status === "done");
   const taskStatusSegments = [
     { label: "To do", count: data.tasks.filter((t) => t.status === "todo").length, color: "#3b82f6" },
@@ -1164,7 +1191,6 @@ export default function DevPilot() {
   const capacity = Math.max(0, plan.availableMinutes - plan.bufferMinutes);
   const setViewAndClose = (v: View) => {
     setView(v);
-    setMobileNav(false);
     setQuery("");
   };
 
@@ -1265,6 +1291,7 @@ export default function DevPilot() {
             <button
               className="btn btn-primary auth-submit"
               type="submit"
+              aria-busy={authBusy}
               disabled={authBusy || recoveryPassword.length < 8}
             >
               {authBusy ? (
@@ -1441,6 +1468,7 @@ export default function DevPilot() {
             <button
               className="btn btn-primary auth-submit"
               type="submit"
+              aria-busy={authBusy}
               disabled={
                 authBusy ||
                 !authEmail.trim() ||
@@ -1468,6 +1496,7 @@ export default function DevPilot() {
                   type="button"
                   className="btn btn-github auth-submit"
                   onClick={() => void signInWithGitHub()}
+                  aria-busy={authBusy}
                   disabled={authBusy}
                 >
                   {authBusy ? (
@@ -1527,7 +1556,7 @@ export default function DevPilot() {
 
   return (
     <main className={cx("app-shell", dark ? "theme-dark" : "theme-light", sidebarCollapsed && "sidebar-collapsed")}>
-      <aside className={cx("sidebar", mobileNav && "sidebar-open")}>
+      <aside className="sidebar">
         <div className="brand-row">
           <div className="brand-mark brand-logo">
             <Image src="/HG.png" alt="Hempon Group" width={1254} height={1254} />
@@ -1537,13 +1566,6 @@ export default function DevPilot() {
             <span>WORKSPACE</span>
           </div>
           <button
-            className="icon-btn sidebar-collapse"
-            aria-label="Close menu"
-            onClick={() => setMobileNav(false)}
-          >
-            <PanelLeftClose size={17} />
-          </button>
-          <button
             className="icon-btn sidebar-rail-toggle"
             aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
@@ -1552,7 +1574,7 @@ export default function DevPilot() {
             {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
         </div>
-        <button className="capture-button" onClick={() => setShowCapture(true)}>
+        <button className="capture-button" onClick={() => openCapture()}>
           <Plus size={17} />
           <span>Quick capture</span>
           <kbd>⌘ N</kbd>
@@ -1681,23 +1703,9 @@ export default function DevPilot() {
           </button>
         </div>
       </aside>
-      {mobileNav && (
-        <button
-          className="mobile-scrim"
-          onClick={() => setMobileNav(false)}
-          aria-label="Close navigation"
-        />
-      )}
       <section className="main-area">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="icon-btn mobile-menu"
-              onClick={() => setMobileNav(true)}
-              aria-label="Open navigation"
-            >
-              <Menu size={19} />
-            </button>
             <div className="mobile-brand">
               <Image src="/HG.png" alt="" width={1254} height={1254} />
               <strong>DevPilot</strong>
@@ -2028,7 +2036,7 @@ export default function DevPilot() {
                           <TaskRow
                             key={tid}
                             task={task}
-                            project={getProject(task.projectId)}
+                            project={getTaskProjects(task)[0]}
                             index={index + 1}
                             estimate={plan.estimates[tid] ?? task.estimate}
                             onOpen={() => setSelectedTask(tid)}
@@ -2097,7 +2105,7 @@ export default function DevPilot() {
                             <div className="suggestion-body">
                               <strong>{t.title}</strong>
                               <span>
-                                {getProject(t.projectId)?.name ?? "Personal"} ·{" "}
+                                {getTaskProjectLabel(t)} ·{" "}
                                 {mins(t.estimate)}
                               </span>
                               <small>{rank.reasons[0]}</small>
@@ -2280,7 +2288,7 @@ export default function DevPilot() {
                 </span>
                 <button
                   className="btn btn-primary"
-                  onClick={() => setShowCapture(true)}
+                  onClick={() => openCapture()}
                 >
                   <Plus size={15} /> Capture task
                 </button>
@@ -2308,7 +2316,7 @@ export default function DevPilot() {
                         </span>
                       </button>
                       <span className="table-project">
-                        {getProject(t.projectId)?.name ?? (
+                        {getTaskProjectIds(t).length ? getTaskProjectLabel(t) : (
                           <span className="muted-text">Unassigned</span>
                         )}
                       </span>
@@ -2345,7 +2353,7 @@ export default function DevPilot() {
                     title="Your inbox is clear"
                     text="Capture a thought before it slips away."
                     action="Capture a task"
-                    onAction={() => setShowCapture(true)}
+                    onAction={() => openCapture()}
                   />
                 )}
               </div>
@@ -2396,7 +2404,7 @@ export default function DevPilot() {
                   .map((p) => {
                     const c = projectTaskCounts(p.id);
                     const tasks = data.tasks.filter(
-                      (t) => t.projectId === p.id,
+                      (t) => getTaskProjectIds(t).includes(p.id),
                     );
                     const completion =
                       c.open + c.done
@@ -2531,10 +2539,8 @@ export default function DevPilot() {
                   className="btn btn-primary"
                   onClick={() => {
                     setCaptureStatus("todo");
-                    setCaptureProject(
-                      selectedProject === "all" ? "" : selectedProject,
-                    );
-                    setShowCapture(true);
+                    const projectId = selectedProject === "all" ? "" : selectedProject;
+                    openCapture(projectId);
                   }}
                 >
                   <Plus size={15} /> New task
@@ -2563,10 +2569,8 @@ export default function DevPilot() {
                           className="tiny-icon"
                           onClick={() => {
                             setCaptureStatus(status);
-                            setCaptureProject(
-                              selectedProject === "all" ? "" : selectedProject,
-                            );
-                            setShowCapture(true);
+                            const projectId = selectedProject === "all" ? "" : selectedProject;
+                            openCapture(projectId);
                           }}
                         >
                           <Plus size={14} />
@@ -2633,10 +2637,10 @@ export default function DevPilot() {
                                 className="project-dot"
                                 style={{
                                   background:
-                                    getProject(t.projectId)?.color ?? "#64748b",
+                                    getTaskProjects(t)[0]?.color ?? "#64748b",
                                 }}
                               />
-                              {getProject(t.projectId)?.name ?? "Personal"}
+                              {getTaskProjectLabel(t)}
                             </span>
                             <div className="kanban-card-bottom">
                               <span>
@@ -2700,18 +2704,18 @@ export default function DevPilot() {
                     const dateKey = `${calendarMonth.getFullYear()}-${String(calendarMonth.getMonth()+1).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
                     const dayTasks = tasksByDueDate[dateKey] ?? [];
                     const isToday = dateKey === today();
-                    return <button key={dateKey} className={cx("month-day", isToday && "is-today", calendarSelectedDate === dateKey && "is-selected", dayTasks.length > 0 && "has-events")} onClick={() => { setCalendarSelectedDate(dateKey); setCaptureDueDate(dateKey); setCaptureStatus("todo"); setCaptureProject(""); setShowCapture(true); }}>
+                    return <button key={dateKey} className={cx("month-day", isToday && "is-today", calendarSelectedDate === dateKey && "is-selected", dayTasks.length > 0 && "has-events")} onClick={() => { setCalendarSelectedDate(dateKey); setCaptureDueDate(dateKey); setCaptureStatus("todo"); openCapture(""); }}>
                       <span>{day}</span>
-                      {dayTasks.length > 0 && <span className="calendar-event-dots">{dayTasks.slice(0,3).map((t) => <i key={t.id} style={{ background: getProject(t.projectId)?.color ?? "#64748b" }} />)}</span>}
+                      {dayTasks.length > 0 && <span className="calendar-event-dots">{dayTasks.slice(0,3).map((t) => <i key={t.id} style={{ background: getTaskProjects(t)[0]?.color ?? "#64748b" }} />)}</span>}
                       {dayTasks.length > 0 && <small>{dayTasks.length} {dayTasks.length === 1 ? "task" : "tasks"}</small>}
                     </button>;
                   })}
                 </div>
                 <div className="calendar-selected-summary">
                   <div><strong>{new Date(`${calendarSelectedDate}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</strong><span>{selectedDateTasks.length} scheduled task{selectedDateTasks.length === 1 ? "" : "s"}</span></div>
-                  <button className="btn btn-primary" onClick={() => { setCaptureDueDate(calendarSelectedDate); setCaptureStatus("todo"); setCaptureProject(""); setShowCapture(true); }}><Plus size={15} /> Add task on this date</button>
+                  <button className="btn btn-primary" onClick={() => { setCaptureDueDate(calendarSelectedDate); setCaptureStatus("todo"); openCapture(""); }}><Plus size={15} /> Add task on this date</button>
                 </div>
-                {selectedDateTasks.length > 0 && <div className="calendar-day-tasks">{selectedDateTasks.map((t) => <button className="attention-row" key={t.id} onClick={() => setSelectedTask(t.id)}><span className="project-dot" style={{ background: getProject(t.projectId)?.color ?? "#64748b" }} /><span><strong>{t.title}</strong><small>{getProject(t.projectId)?.name ?? "Personal"} · {statusLabel[t.status]}</small></span><ChevronRight size={15} /></button>)}</div>}
+                {selectedDateTasks.length > 0 && <div className="calendar-day-tasks">{selectedDateTasks.map((t) => <button className="attention-row" key={t.id} onClick={() => setSelectedTask(t.id)}><span className="project-dot" style={{ background: getTaskProjects(t)[0]?.color ?? "#64748b" }} /><span><strong>{t.title}</strong><small>{getTaskProjectLabel(t)} · {statusLabel[t.status]}</small></span><ChevronRight size={15} /></button>)}</div>}
               </section>
               <div className="calendar-config panel">
                 <div>
@@ -2823,7 +2827,7 @@ export default function DevPilot() {
                       <div className="deadline-content">
                         <strong>{t.title}</strong>
                         <span>
-                          {getProject(t.projectId)?.name ?? "Personal"} ·{" "}
+                          {getTaskProjectLabel(t)} ·{" "}
                           {stageLabel[t.stage]}
                         </span>
                       </div>
@@ -3200,7 +3204,7 @@ export default function DevPilot() {
                       <span>
                         <strong>{t.title}</strong>
                         <small>
-                          {getProject(t.projectId)?.name} · Due{" "}
+                          {getTaskProjectLabel(t)} · Due{" "}
                           {fmtDate(t.dueDate)}
                         </small>
                       </span>
@@ -3503,8 +3507,22 @@ export default function DevPilot() {
                       ? "Sync paused"
                       : "Cloud connected"}
           </span>
-          <span>
-            Made for focused work <span className="footer-heart">✳</span>
+          <span className="footer-credit-label">
+            <span>
+              Developed by{" "}
+              <a
+                className="footer-credit"
+                href="https://hempongroup.co.ke"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Hempon Group
+              </a>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Made for focused work <span className="footer-heart">✳</span>
+            </span>
           </span>
           <button onClick={exportData}>Export backup</button>
         </footer>
@@ -3618,6 +3636,7 @@ export default function DevPilot() {
                   onChange={(e) =>
                     updateTask(selected.id, {
                       projectId: e.target.value || null,
+                      projectIds: e.target.value ? [e.target.value] : [],
                     })
                   }
                 >
@@ -3902,21 +3921,71 @@ export default function DevPilot() {
                 required
               />
             </label>
-            <label>
-              Project (optional)
-              <select
-                className="select-field"
-                value={captureProject}
-                onChange={(e) => setCaptureProject(e.target.value)}
-              >
-                <option value="">Leave in inbox / decide later</option>
-                {data.projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="capture-project-picker">
+              <div className="capture-project-heading">
+                <label htmlFor="capture-project-search">Projects (optional)</label>
+                <span>{captureProjectIds.length} selected</span>
+              </div>
+              <input
+                id="capture-project-search"
+                className="field"
+                value={captureProjectSearch}
+                onChange={(event) => setCaptureProjectSearch(event.target.value)}
+                placeholder="Search projects..."
+              />
+              {captureProjectIds.length > 0 && (
+                <div className="capture-project-chips">
+                  {captureProjectIds.map((projectId) => {
+                    const project = data.projects.find((item) => item.id === projectId);
+                    if (!project) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="capture-project-chip"
+                        key={project.id}
+                        onClick={() => {
+                          const next = captureProjectIds.filter((id) => id !== project.id);
+                          setCaptureProjectIds(next);
+                        }}
+                        aria-label={`Remove ${project.name}`}
+                      >
+                        <i style={{ background: project.color }} />
+                        {project.name}
+                        <X size={12} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="capture-project-options">
+                {data.projects
+                  .filter((project) => project.name.toLowerCase().includes(captureProjectSearch.toLowerCase()))
+                  .map((project) => {
+                    const checked = captureProjectIds.includes(project.id);
+                    return (
+                      <label className="capture-project-option" key={project.id}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => {
+                            const next = event.target.checked
+                              ? [...captureProjectIds, project.id]
+                              : captureProjectIds.filter((id) => id !== project.id);
+                            setCaptureProjectIds(next);
+                          }}
+                        />
+                        <i style={{ background: project.color }} />
+                        <span>{project.name}</span>
+                        {checked && <Check size={14} />}
+                      </label>
+                    );
+                  })}
+                {data.projects.length === 0 && (
+                  <p className="capture-project-empty">Create a project first, or leave this task unassigned.</p>
+                )}
+              </div>
+              <p className="field-help">Select one or more projects. The task will appear in each selected project without being duplicated.</p>
+            </div>
             <label>
               Due date (optional)
               <input className="field" type="date" value={captureDueDate} onChange={(e) => setCaptureDueDate(e.target.value)} />
@@ -4139,7 +4208,7 @@ export default function DevPilot() {
                 <div className="review-task" key={t.id}>
                   <span>
                     <strong>{t.title}</strong>
-                    <small>{getProject(t.projectId)?.name ?? "Personal"}</small>
+                    <small>{getTaskProjectLabel(t)}</small>
                   </span>
                   <select
                     className="select-field compact"
@@ -4236,7 +4305,7 @@ export default function DevPilot() {
                 { label: "Go to Daily Mission Control", icon: Target, action: () => setView("today") },
                 { label: "Open Kanban board", icon: FolderKanban, action: () => setView("tasks") },
                 { label: "View insights", icon: TrendingUp, action: () => setView("insights") },
-                { label: "Create a task", icon: Plus, action: () => { setCaptureStatus("todo"); setShowCapture(true); } },
+                { label: "Create a task", icon: Plus, action: () => { setCaptureStatus("todo"); openCapture(); } },
                 { label: "Create a project", icon: FolderKanban, action: () => setShowProjectForm(true) },
               ].filter((item) => !query || item.label.toLowerCase().includes(query.toLowerCase())).map((item) => {
                 const Icon = item.icon;
@@ -4261,7 +4330,7 @@ export default function DevPilot() {
                   >
                     <ListTodo size={16} />
                     <span>{t.title}</span>
-                    <small>{getProject(t.projectId)?.name ?? "Personal"}</small>
+                    <small>{getTaskProjectLabel(t)}</small>
                     <ChevronRight size={14} />
                   </button>
                 ))}
@@ -4510,6 +4579,62 @@ function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const previouslyFocused = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const getFocusable = () => Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.getAttribute("aria-hidden") !== "true");
+
+    (getFocusable()[0] ?? dialog).focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+      const focusable = getFocusable();
+      if (!focusable.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus();
+    };
+  }, []);
+
   return (
     <div
       className="modal-scrim"
@@ -4517,13 +4642,21 @@ function Modal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <section className="modal-card">
+      <section
+        ref={dialogRef}
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="devpilot-modal-title"
+        aria-describedby="devpilot-modal-description"
+        tabIndex={-1}
+      >
         <div className="modal-heading">
           <div>
-            <h2>{title}</h2>
-            <p>{subtitle}</p>
+            <h2 id="devpilot-modal-title">{title}</h2>
+            <p id="devpilot-modal-description">{subtitle}</p>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button className="icon-btn" type="button" onClick={onClose} aria-label="Close dialog">
             <X size={18} />
           </button>
         </div>

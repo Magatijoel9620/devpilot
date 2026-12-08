@@ -4,6 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import {
   Activity,
+  Camera,
+  LockKeyhole,
+  Mail,
+  Palette,
+  Save,
+  UserRound,
   AlertTriangle,
   ArrowUpRight,
   Bell,
@@ -48,6 +54,12 @@ import {
   Play,
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import NotificationCenter from "@/components/NotificationCenter";
+import CalendarEvents from "@/components/CalendarEvents";
+import ProductivityInsights, { DailyBriefing } from "@/components/ProductivityIntelligence";
+import AdvancedDeliverySettings from "@/components/AdvancedDeliverySettings";
+import VoiceCaptureButton from "@/components/VoiceCaptureButton";
+import SmartReminderScheduler from "@/components/SmartReminderScheduler";
 import { recommendTasks, scoreTask } from "@/lib/planner";
 import type {
   AppData,
@@ -70,6 +82,7 @@ type View =
   | "releases"
   | "memory"
   | "insights"
+  | "profile"
   | "settings";
 const VIEW_HISTORY_KEY = "__devpilot_view";
 const isView = (value: unknown): value is View =>
@@ -83,6 +96,7 @@ const isView = (value: unknown): value is View =>
     "releases",
     "memory",
     "insights",
+    "profile",
     "settings",
   ].includes(value);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -162,9 +176,14 @@ const viewMeta: Record<
     subtitle: "See workload patterns, not just task counts.",
     icon: TrendingUp,
   },
+  profile: {
+    title: "Profile",
+    subtitle: "Manage your identity and account security.",
+    icon: UserRound,
+  },
   settings: {
     title: "Settings",
-    subtitle: "Make DevPilot work the way you work.",
+    subtitle: "Personalize your workspace and planning defaults.",
     icon: Settings,
   },
 };
@@ -199,6 +218,7 @@ export default function DevPilot() {
     const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const [calendarSelectedDate, setCalendarSelectedDate] = useState(today());
+  const [calendarViewMode, setCalendarViewMode] = useState<"month" | "week" | "day">("month");
   const [captureDueDate, setCaptureDueDate] = useState("");
   const [query, setQuery] = useState("");
   const [showCapture, setShowCapture] = useState(false);
@@ -209,13 +229,32 @@ export default function DevPilot() {
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [showReleaseForm, setShowReleaseForm] = useState(false);
   const [showReview, setShowReview] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
   const [showSearch, setShowSearch] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [projectMenuId, setProjectMenuId] = useState<string | null>(null);
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const avatarMenuRef = useRef<HTMLDivElement>(null);
-  const [dark, setDark] = useState(true);
+  const notificationScanRef = useRef<string>("");
+  const activitySnapshotRef = useRef<AppData | null>(null);
+  type ThemePreference = "dark" | "light" | "system";
+  const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
+  const [systemDark, setSystemDark] = useState(false);
+  const dark = themePreference === "system" ? systemDark : themePreference === "dark";
+  const [userId, setUserId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [profileNameDraft, setProfileNameDraft] = useState("");
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState<string | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileMessage, setProfileMessage] = useState("");
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [timezone, setTimezone] = useState("Africa/Nairobi");
+  const [compactMode, setCompactMode] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [emailDraft, setEmailDraft] = useState("");
+  const [passwordDraft, setPasswordDraft] = useState("");
   const [availableHours, setAvailableHours] = useState(4);
   const [bufferMinutes, setBufferMinutes] = useState(30);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -269,18 +308,28 @@ export default function DevPilot() {
       localStorage.removeItem("devpilot-buffer");
       // Workspace data is cloud-only. Never hydrate tasks/projects from browser storage.
       const theme = localStorage.getItem("devpilot-theme");
-      if (theme) setDark(theme === "dark");
+      if (theme === "dark" || theme === "light" || theme === "system")
+        setThemePreference(theme);
     } catch {
       /* Browser preferences are optional; cloud workspace data is not cached here. */
     }
     setReady(true);
   }, []);
   useEffect(() => {
-    if (ready) {
-      localStorage.setItem("devpilot-theme", dark ? "dark" : "light");
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
-    }
-  }, [dark, ready]);
+    if (!ready) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const updateSystemTheme = () => setSystemDark(media.matches);
+    updateSystemTheme();
+    media.addEventListener("change", updateSystemTheme);
+    return () => media.removeEventListener("change", updateSystemTheme);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    localStorage.setItem("devpilot-theme", themePreference);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.classList.toggle("compact-mode", compactMode);
+    document.documentElement.classList.toggle("reduce-motion", reduceMotion);
+  }, [themePreference, dark, compactMode, reduceMotion, ready]);
   // Keep in-app views in browser history. On mobile/PWA, otherwise the OS Back
   // action can leave the app because view changes only update React state.
   useEffect(() => {
@@ -375,20 +424,24 @@ export default function DevPilot() {
       .then(({ data: { session }, error }) => {
         if (!alive) return;
         if (error) {
+          setUserId(null);
           setUserEmail(null);
           setAuthMessage(
             "Your session could not be loaded. Please sign in again.",
           );
-        } else
+        } else {
+          setUserId(session?.user?.id ?? null);
           setUserEmail(
             session?.user
               ? (session.user.email ?? "Authenticated account")
               : null,
           );
+        }
         setAuthChecked(true);
       })
       .catch(() => {
         if (alive) {
+          setUserId(null);
           setUserEmail(null);
           setAuthChecked(true);
           setAuthMessage(
@@ -398,6 +451,7 @@ export default function DevPilot() {
       });
     const { data: listener } = supabase.auth.onAuthStateChange(
       (event, session) => {
+        setUserId(session?.user?.id ?? null);
         setUserEmail(
           session?.user
             ? (session.user.email ?? "Authenticated account")
@@ -407,6 +461,13 @@ export default function DevPilot() {
         if (event === "PASSWORD_RECOVERY") setAuthRecovery(true);
         if (event === "SIGNED_IN") setCloudReady(false);
         if (!session) {
+          setUserId(null);
+          setProfileName("");
+          setProfileNameDraft("");
+          setProfileAvatarUrl(null);
+          setProfileMessage("");
+          setEmailDraft("");
+          setPasswordDraft("");
           setCloudReady(false);
           setData(emptyWorkspace());
           setAuthRecovery(false);
@@ -418,6 +479,43 @@ export default function DevPilot() {
       listener.subscription.unsubscribe();
     };
   }, []);
+  useEffect(() => {
+    if (!ready || !supabase || !userId) return;
+    let cancelled = false;
+    setProfileName("");
+    setProfileNameDraft("");
+    setProfileAvatarUrl(null);
+    setProfileMessage("");
+    (async () => {
+      const [profileResult, settingsResult] = await Promise.all([
+        supabase!.from("profiles").select("display_name,avatar_url,timezone").eq("id", userId).maybeSingle(),
+        supabase!.from("user_settings").select("theme,timezone,compact_mode,reduce_motion").eq("owner_id", userId).maybeSingle(),
+      ]);
+      if (cancelled) return;
+      if (profileResult.error) {
+        setProfileMessage(`Profile could not be loaded: ${profileResult.error.message}`);
+      } else {
+        const nextName = profileResult.data?.display_name ?? "";
+        setProfileName(nextName);
+        setProfileNameDraft(nextName);
+        setProfileAvatarUrl(profileResult.data?.avatar_url ?? null);
+      }
+      if (settingsResult.error) {
+        setProfileMessage(`Preferences could not be loaded: ${settingsResult.error.message}`);
+      } else if (settingsResult.data) {
+        const settings = settingsResult.data;
+        if (settings.theme === "dark" || settings.theme === "light" || settings.theme === "system")
+          setThemePreference(settings.theme);
+        setTimezone(settings.timezone || profileResult.data?.timezone || "Africa/Nairobi");
+        setCompactMode(Boolean(settings.compact_mode));
+        setReduceMotion(Boolean(settings.reduce_motion));
+      }
+    })().catch((error) => {
+      if (!cancelled) setProfileMessage(error instanceof Error ? error.message : "Could not load account preferences.");
+    });
+    return () => { cancelled = true; };
+  }, [ready, userId]);
+
   useEffect(() => {
     if (!ready || !supabase || !userEmail) {
       setCloudReady(false);
@@ -585,6 +683,46 @@ export default function DevPilot() {
       window.clearTimeout(timer);
     };
   }, [data, ready, cloudReady, userEmail]);
+  // Record meaningful workspace changes without changing the canonical snapshot model.
+  // The first hydrated snapshot is only a baseline and is never logged as user activity.
+  useEffect(() => {
+    if (!cloudReady || !userId || !supabase) {
+      activitySnapshotRef.current = null;
+      return;
+    }
+    const previous = activitySnapshotRef.current;
+    if (!previous) {
+      activitySnapshotRef.current = data;
+      return;
+    }
+    const events: Array<{ owner_id: string; entity_type: string; entity_id: string | null; event_type: string; summary: string; metadata: Record<string, unknown> }> = [];
+    const previousTasks = new Map(previous.tasks.map((task) => [task.id, task]));
+    for (const task of data.tasks) {
+      const before = previousTasks.get(task.id);
+      if (!before) {
+        events.push({ owner_id: userId, entity_type: "task", entity_id: task.id, event_type: "task_created", summary: `Created task: ${task.title}`, metadata: { status: task.status, due_date: task.dueDate || null } });
+      } else if (before.status !== task.status) {
+        const completed = task.status === "done";
+        events.push({ owner_id: userId, entity_type: "task", entity_id: task.id, event_type: completed ? "task_completed" : "task_status_changed", summary: completed ? `Completed task: ${task.title}` : `Moved ${task.title} to ${task.status.replaceAll("_", " ")}`, metadata: { from: before.status, to: task.status } });
+      }
+    }
+    const previousProjects = new Map(previous.projects.map((project) => [project.id, project]));
+    for (const project of data.projects) {
+      const before = previousProjects.get(project.id);
+      if (!before) events.push({ owner_id: userId, entity_type: "project", entity_id: project.id, event_type: "project_created", summary: `Created project: ${project.name}`, metadata: { status: project.status } });
+      else if (before.status !== project.status) events.push({ owner_id: userId, entity_type: "project", entity_id: project.id, event_type: "project_status_changed", summary: `${project.name} marked ${project.status}`, metadata: { from: before.status, to: project.status } });
+    }
+    const previousSessions = new Map(previous.sessions.map((session) => [session.id, session]));
+    for (const session of data.sessions) {
+      const before = previousSessions.get(session.id);
+      if (session.endedAt && !before?.endedAt) {
+        const task = data.tasks.find((item) => item.id === session.taskId);
+        events.push({ owner_id: userId, entity_type: "task", entity_id: session.taskId, event_type: "focus_session_completed", summary: `Finished a focus session${task ? ` on ${task.title}` : ""}`, metadata: { started_at: session.startedAt, ended_at: session.endedAt } });
+      }
+    }
+    activitySnapshotRef.current = data;
+    if (events.length) void supabase.from("workspace_activity").insert(events);
+  }, [data, cloudReady, userId]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -689,7 +827,102 @@ export default function DevPilot() {
         p.id === projectId ? { ...p, ...patch } : p,
       ),
     }));
-  const notify = (message: string) => setToast(message);
+  const notify = useCallback((message: string) => setToast(message), []);
+  const handleNotificationUnreadChange = useCallback((count: number) => {
+    setNotificationUnreadCount(count);
+  }, []);
+  const openNotificationSource = useCallback((item: { source_type: string; source_id: string | null; metadata: Record<string, unknown> | null }) => {
+    setShowNotifications(false);
+    const metadata = item.metadata ?? {};
+    if (item.source_type === "task" || item.source_type === "inbox") {
+      if (item.source_id) setSelectedTask(item.source_id);
+      setView(item.source_type === "inbox" ? "inbox" : "tasks");
+      return;
+    }
+    if (item.source_type === "project") {
+      if (item.source_id) setSelectedProject(item.source_id);
+      setView("projects");
+      return;
+    }
+    if (item.source_type === "calendar") {
+      const date = typeof metadata.date === "string" ? metadata.date : today();
+      setCalendarSelectedDate(date);
+      const parsed = new Date(`${date}T12:00:00`);
+      if (!Number.isNaN(parsed.getTime())) setCalendarMonth(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
+      setView("calendar");
+    }
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sourceType = params.get("notificationSource");
+    if (sourceType !== "task" && sourceType !== "inbox" && sourceType !== "project" && sourceType !== "calendar") return;
+    const sourceId = params.get("notificationId");
+    const date = params.get("notificationDate");
+    openNotificationSource({ source_type: sourceType, source_id: sourceId, metadata: date ? { date } : null });
+    params.delete("notificationSource");
+    params.delete("notificationId");
+    params.delete("notificationDate");
+    const query = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+  }, [openNotificationSource]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onServiceWorkerMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string; source_type?: string; source_id?: string | null; metadata?: Record<string, unknown> | null } | null;
+      if (payload?.type === "DEVPILOT_OPEN_NOTIFICATION" && typeof payload.source_type === "string") {
+        openNotificationSource({ source_type: payload.source_type, source_id: payload.source_id ?? null, metadata: payload.metadata ?? null });
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onServiceWorkerMessage);
+  }, [openNotificationSource]);
+
+  // Snapshot-backed task/project alerts are evaluated from the canonical workspace.
+  // Unique event keys make repeated scans safe and prevent notification spam.
+  useEffect(() => {
+    if (!userId || !cloudReady || !supabase || !data.tasks.length && !data.projects.length) return;
+    const scanKey = `${userId}:${data.tasks.map((task) => `${task.id}:${task.status}:${task.dueDate}:${task.createdAt}`).join("|")}:${data.projects.map((project) => `${project.id}:${project.status}:${project.nextAction}`).join("|")}`;
+    if (notificationScanRef.current === scanKey) return;
+    notificationScanRef.current = scanKey;
+    const todayKey = today();
+    const rows: Array<Record<string, unknown>> = [];
+    for (const task of data.tasks) {
+      if (["done", "cancelled"].includes(task.status)) continue;
+      if (task.dueDate && task.dueDate < todayKey) {
+        rows.push({ owner_id: userId, event_key: `task:overdue:${task.id}:${task.dueDate}`, category: "task", title: `Overdue: ${task.title}`, body: `This task was due ${fmtDate(task.dueDate)}. Review its next action or update the deadline.`, source_type: "task", source_id: task.id, metadata: { due_date: task.dueDate } });
+      } else if (task.dueDate === todayKey) {
+        rows.push({ owner_id: userId, event_key: `task:due-today:${task.id}:${task.dueDate}`, category: "task", title: `Due today: ${task.title}`, body: "This task is scheduled for today. Review its priority and next action.", source_type: "task", source_id: task.id, metadata: { due_date: task.dueDate } });
+      } else if (task.dueDate) {
+        const due = new Date(`${task.dueDate}T12:00:00`);
+        const nextDay = new Date(`${todayKey}T12:00:00`);
+        nextDay.setDate(nextDay.getDate() + 1);
+        if (due.toISOString().slice(0, 10) === nextDay.toISOString().slice(0, 10)) {
+          rows.push({ owner_id: userId, event_key: `task:due-soon:${task.id}:${task.dueDate}`, category: "task", title: `Due tomorrow: ${task.title}`, body: "This task is coming up tomorrow. Check that the next step and available time are clear.", source_type: "task", source_id: task.id, metadata: { due_date: task.dueDate } });
+        }
+      }
+      if (task.status === "blocked") {
+        rows.push({ owner_id: userId, event_key: `task:blocked:${task.id}`, category: "task", title: `Blocked task: ${task.title}`, body: task.nextAction || "This task is marked as blocked. Review what is needed to move it forward.", source_type: "task", source_id: task.id, metadata: { status: task.status } });
+      }
+      if (task.status === "inbox" && task.createdAt) {
+        const age = Date.now() - new Date(task.createdAt).getTime();
+        if (Number.isFinite(age) && age >= 48 * 60 * 60 * 1000) {
+          rows.push({ owner_id: userId, event_key: `inbox:followup:${task.id}:${task.createdAt}`, category: "inbox", title: `Inbox follow-up: ${task.title}`, body: "This captured item has been waiting for review. Process it, schedule it, or archive it.", source_type: "inbox", source_id: task.id, metadata: { created_at: task.createdAt } });
+        }
+      }
+    }
+    for (const project of data.projects) {
+      if (project.status === "active" && !project.nextAction?.trim()) {
+        rows.push({ owner_id: userId, event_key: `project:next-action:${project.id}`, category: "project", title: `Set a next action for ${project.name}`, body: "This active project has no next action recorded. Add one to make the next step clear.", source_type: "project", source_id: project.id, metadata: { status: project.status } });
+      }
+    }
+    if (!rows.length) return;
+    void (async () => {
+      const { error } = await supabase!.from("notifications").upsert(rows, { onConflict: "owner_id,event_key", ignoreDuplicates: true });
+      if (error) notify(`Some workspace alerts could not be saved: ${error.message}`);
+    })();
+  }, [cloudReady, data.projects, data.tasks, notify, userId]);
   const updatePlan = (patch: Partial<DailyPlan>) =>
     setData((d) => ({
       ...d,
@@ -1033,6 +1266,134 @@ export default function DevPilot() {
       setAuthBusy(false);
     }
   };
+  const persistUserSettings = async (updates: Record<string, string | number | boolean>) => {
+    if (!supabase || !userId) {
+      notify("Sign in to save account preferences.");
+      return false;
+    }
+    setSettingsBusy(true);
+    const { error } = await supabase.from("user_settings").upsert(
+      { owner_id: userId, ...updates },
+      { onConflict: "owner_id" },
+    );
+    setSettingsBusy(false);
+    if (error) {
+      notify(`Preference save failed: ${error.message}`);
+      return false;
+    }
+    return true;
+  };
+
+  const saveTimezone = async (nextTimezone: string) => {
+    setTimezone(nextTimezone);
+    const saved = await persistUserSettings({ timezone: nextTimezone });
+    if (!saved || !supabase || !userId) return;
+    const { error } = await supabase.from("profiles").update({ timezone: nextTimezone }).eq("id", userId);
+    if (error) notify(`Profile time zone could not be updated: ${error.message}`);
+  };
+
+  const saveProfile = async () => {
+    if (!supabase || !userId) return;
+    const displayName = profileNameDraft.trim();
+    if (!displayName || displayName.length > 80) {
+      setProfileMessage("Enter a display name between 1 and 80 characters.");
+      return;
+    }
+    setProfileBusy(true);
+    setProfileMessage("");
+    const { error } = await supabase.from("profiles").upsert(
+      { id: userId, display_name: displayName, timezone },
+      { onConflict: "id" },
+    );
+    setProfileBusy(false);
+    if (error) {
+      setProfileMessage(`Profile could not be saved: ${error.message}`);
+      return;
+    }
+    setProfileName(displayName);
+    setProfileMessage("Your profile has been saved.");
+    notify("Profile updated");
+  };
+
+  const uploadAvatar = async (file: File | null) => {
+    if (!file || !supabase || !userId) return;
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/avif"];
+    if (!allowedTypes.includes(file.type)) {
+      setProfileMessage("Choose a JPG, PNG, WebP or AVIF image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setProfileMessage("Avatar images must be 5 MB or smaller.");
+      return;
+    }
+    setProfileBusy(true);
+    setProfileMessage("");
+    const path = `${userId}/avatar`;
+    const { error: uploadError } = await supabase.storage.from("avatars").upload(path, file, {
+      cacheControl: "3600",
+      contentType: file.type,
+      upsert: true,
+    });
+    if (uploadError) {
+      setProfileBusy(false);
+      setProfileMessage(`Avatar upload failed: ${uploadError.message}`);
+      return;
+    }
+    const { data: publicData } = supabase.storage.from("avatars").getPublicUrl(path);
+    const avatarUrl = `${publicData.publicUrl}?v=${Date.now()}`;
+    const { error: profileError } = await supabase.from("profiles").upsert(
+      { id: userId, avatar_url: avatarUrl },
+      { onConflict: "id" },
+    );
+    setProfileBusy(false);
+    if (profileError) {
+      setProfileMessage(`Avatar uploaded but profile update failed: ${profileError.message}`);
+      return;
+    }
+    setProfileAvatarUrl(avatarUrl);
+    setProfileMessage("Profile photo updated.");
+    notify("Avatar updated");
+  };
+
+  const updateAccountEmail = async () => {
+    if (!supabase || !emailDraft.trim()) return;
+    setProfileBusy(true);
+    const { error } = await supabase.auth.updateUser({ email: emailDraft.trim() });
+    setProfileBusy(false);
+    setProfileMessage(error ? `Email update failed: ${error.message}` : "Check your new email inbox to confirm the address change.");
+    if (!error) setEmailDraft("");
+  };
+
+  const updateAccountPassword = async () => {
+    if (!supabase || passwordDraft.length < 8) {
+      setProfileMessage("Use a password with at least 8 characters.");
+      return;
+    }
+    setProfileBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: passwordDraft });
+    setProfileBusy(false);
+    setPasswordDraft("");
+    setProfileMessage(error ? `Password update failed: ${error.message}` : "Your password has been updated.");
+  };
+
+  const sendPasswordReset = async () => {
+    if (!supabase || !userEmail) return;
+    setProfileBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(userEmail, {
+      redirectTo: `${window.location.origin}/`,
+    });
+    setProfileBusy(false);
+    setProfileMessage(error ? `Reset email could not be sent: ${error.message}` : "Password reset instructions have been sent to your account email.");
+  };
+
+  const signOutEverywhere = async () => {
+    if (!supabase) return;
+    if (!window.confirm("Sign out this account from every active session?")) return;
+    const { error } = await supabase.auth.signOut({ scope: "global" });
+    if (error) setProfileMessage(`Could not sign out other sessions: ${error.message}`);
+    else notify("Signed out of all sessions");
+  };
+
   const signOut = async () => {
     if (supabase) {
       const { error } = await supabase.auth.signOut();
@@ -1046,6 +1407,10 @@ export default function DevPilot() {
     cloudRevisionRef.current = null;
     setCloudState("loading");
     setUserEmail(null);
+    setUserId(null);
+    setProfileName("");
+    setProfileNameDraft("");
+    setProfileAvatarUrl(null);
     setData(emptyWorkspace());
     setAuthChecked(true);
     setAuthEmail("");
@@ -1690,11 +2055,13 @@ export default function DevPilot() {
           </div>
           <button
             className="profile-row"
-            onClick={() => setViewAndClose("settings")}
+            title="Profile"
+            aria-label="Open profile"
+            onClick={() => setViewAndClose("profile")}
           >
-            <div className="avatar">{userEmail?.[0]?.toUpperCase() ?? "J"}</div>
+            <div className="avatar">{profileAvatarUrl ? <Image src={profileAvatarUrl} alt="" width={32} height={32} unoptimized /> : (profileName || userEmail)?.[0]?.toUpperCase() ?? "J"}</div>
             <div className="profile-text">
-              <strong>{userEmail ?? "Joel’s workspace"}</strong>
+              <strong>{profileName || userEmail || "Personal workspace"}</strong>
               <span>
                 {userEmail ? "Connected account" : "Personal workspace"}
               </span>
@@ -1728,18 +2095,21 @@ export default function DevPilot() {
             </button>
             <button
               className="icon-btn theme-toggle"
-              onClick={() => setDark((v) => !v)}
+              onClick={() => { const next = dark ? "light" : "dark"; setThemePreference(next); void persistUserSettings({ theme: next }); }}
               aria-label="Toggle theme"
             >
               {dark ? <Sun size={17} /> : <Moon size={17} />}
             </button>
             <button
-              className="icon-btn notification-btn"
-              onClick={() => setShowReview(true)}
-              aria-label="Review alerts"
+              className={cx("icon-btn notification-btn", showNotifications && "active")}
+              onClick={() => setShowNotifications((value) => !value)}
+              aria-label={`Open notifications${notificationUnreadCount ? `, ${notificationUnreadCount} unread` : ""}`}
+              aria-haspopup="dialog"
+              aria-expanded={showNotifications}
+              title="Notifications"
             >
               <Bell size={17} />
-              {overdue.length > 0 && <i />}
+              {notificationUnreadCount > 0 && <span className="notification-count-badge">{notificationUnreadCount > 99 ? "99+" : notificationUnreadCount}</span>}
             </button>
             <button
               className={cx("icon-btn inbox-top-btn", view === "inbox" && "active")}
@@ -1758,16 +2128,16 @@ export default function DevPilot() {
                 aria-haspopup="menu"
                 aria-expanded={avatarMenuOpen}
               >
-                {userEmail?.[0]?.toUpperCase() ?? "J"}
+                {profileAvatarUrl ? <Image src={profileAvatarUrl} alt="" width={32} height={32} unoptimized /> : (profileName || userEmail)?.[0]?.toUpperCase() ?? "J"}
               </button>
               {avatarMenuOpen && (
                 <div className="avatar-menu" role="menu">
                   <div className="avatar-menu-account">
                     <div className="avatar">
-                      {userEmail?.[0]?.toUpperCase() ?? "J"}
+                      {profileAvatarUrl ? <Image src={profileAvatarUrl} alt="" width={32} height={32} unoptimized /> : (profileName || userEmail)?.[0]?.toUpperCase() ?? "J"}
                     </div>
                     <div>
-                      <strong>{userEmail ?? "Personal workspace"}</strong>
+                      <strong>{profileName || userEmail || "Personal workspace"}</strong>
                       <span>Signed-in account</span>
                     </div>
                   </div>
@@ -1783,6 +2153,7 @@ export default function DevPilot() {
                       { id: "releases", label: "Releases", icon: Rocket },
                       { id: "insights", label: "Insights", icon: TrendingUp },
                       { id: "memory", label: "Project memory", icon: BookOpen },
+                      { id: "profile", label: "Profile & security", icon: UserRound },
                       {
                         id: "settings",
                         label: "Settings & account",
@@ -1883,6 +2254,7 @@ export default function DevPilot() {
           </div>
           {view === "today" && (
             <>
+              <DailyBriefing data={data} onOpenTask={(taskId) => setSelectedTask(taskId)} onOpenCalendar={(date) => { setCalendarSelectedDate(date); setCalendarMonth(new Date(`${date}T12:00:00`)); setView("calendar"); }} />
               <div className="greeting-banner">
                 <div className="greeting-icon">
                   <Sparkles size={20} />
@@ -2683,7 +3055,17 @@ export default function DevPilot() {
 
           {view === "calendar" && (
             <>
-              <section className="panel month-calendar-panel">
+              <div className="calendar-view-switch" role="group" aria-label="Calendar view">
+                {(["month", "week", "day"] as const).map((mode) => <button key={mode} className={calendarViewMode === mode ? "active" : ""} onClick={() => setCalendarViewMode(mode)}>{mode[0].toUpperCase() + mode.slice(1)}</button>)}
+              </div>
+              {calendarViewMode !== "month" && (() => {
+                const selected = new Date(`${calendarSelectedDate}T12:00:00`);
+                const monday = new Date(selected);
+                monday.setDate(selected.getDate() - ((selected.getDay() + 6) % 7));
+                const dates = calendarViewMode === "day" ? [calendarSelectedDate] : Array.from({ length: 7 }, (_, index) => { const date = new Date(monday); date.setDate(monday.getDate() + index); return date.toISOString().slice(0, 10); });
+                return <section className="calendar-range-agenda panel"><div className="calendar-range-heading"><div><h2>{calendarViewMode === "day" ? selected.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) : `Week of ${new Date(`${dates[0]}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`}</h2><p>{calendarViewMode === "day" ? "Tasks scheduled for this day." : "A focused look at deadlines across this week."}</p></div><div className="month-nav"><button className="btn btn-secondary" onClick={() => { const date = new Date(`${calendarSelectedDate}T12:00:00`); date.setDate(date.getDate() - (calendarViewMode === "day" ? 1 : 7)); setCalendarSelectedDate(date.toISOString().slice(0, 10)); }}>‹</button><button className="btn btn-secondary" onClick={() => setCalendarSelectedDate(today())}>Today</button><button className="btn btn-secondary" onClick={() => { const date = new Date(`${calendarSelectedDate}T12:00:00`); date.setDate(date.getDate() + (calendarViewMode === "day" ? 1 : 7)); setCalendarSelectedDate(date.toISOString().slice(0, 10)); }}>›</button></div></div><div className={calendarViewMode === "week" ? "calendar-week-agenda" : "calendar-day-agenda"}>{dates.map((date) => { const dayTasks = tasksByDueDate[date] ?? []; return <div key={date} className={calendarSelectedDate === date ? "calendar-agenda-day selected" : "calendar-agenda-day"}><button className="calendar-agenda-date" onClick={() => setCalendarSelectedDate(date)}><strong>{new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" })}</strong><span>{new Date(`${date}T12:00:00`).getDate()}</span></button><div>{dayTasks.length ? dayTasks.map((task) => <button key={task.id} className="calendar-agenda-task" onClick={() => setSelectedTask(task.id)}><span className="project-dot" style={{ background: data.projects.find((project) => project.id === task.projectId)?.color ?? "#64748b" }}/><span>{task.title}</span><small>{task.status.replaceAll("_", " ")}</small></button>) : <p className="calendar-agenda-empty">No tasks due</p>}</div></div>; })}</div></section>;
+              })()}
+              <section className="panel month-calendar-panel" hidden={calendarViewMode !== "month"}>
                 <div className="month-calendar-header">
                   <div>
                     <h2>{calendarMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2>
@@ -2717,6 +3099,7 @@ export default function DevPilot() {
                 </div>
                 {selectedDateTasks.length > 0 && <div className="calendar-day-tasks">{selectedDateTasks.map((t) => <button className="attention-row" key={t.id} onClick={() => setSelectedTask(t.id)}><span className="project-dot" style={{ background: getTaskProjects(t)[0]?.color ?? "#64748b" }} /><span><strong>{t.title}</strong><small>{getTaskProjectLabel(t)} · {statusLabel[t.status]}</small></span><ChevronRight size={15} /></button>)}</div>}
               </section>
+              <CalendarEvents userId={userId} selectedDate={calendarSelectedDate} onToast={notify} />
               <div className="calendar-config panel">
                 <div>
                   <h2>Plan your capacity</h2>
@@ -3093,6 +3476,7 @@ export default function DevPilot() {
 
           {view === "insights" && (
             <>
+              <ProductivityInsights userId={userId} data={data} onOpenTask={(taskId) => { setSelectedTask(taskId); setView("tasks"); }} onOpenProject={(projectId) => { setSelectedProject(projectId); setView("projects"); }} />
               <div className="stat-grid">
                 <StatCard
                   icon={ListTodo}
@@ -3268,77 +3652,133 @@ export default function DevPilot() {
             </>
           )}
 
+          {view === "profile" && (
+            <div className="settings-layout account-layout">
+              <section className="panel settings-panel account-profile-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Personal profile</h2>
+                    <p>Your name and photo are used across your DevPilot workspace.</p>
+                  </div>
+                  <UserRound size={18} className="muted-icon" />
+                </div>
+                <div className="profile-editor">
+                  <div className="profile-avatar-editor">
+                    <div className="profile-avatar-preview">
+                      {profileAvatarUrl ? <Image src={profileAvatarUrl} alt="Profile photo" width={88} height={88} unoptimized /> : (profileName || userEmail)?.[0]?.toUpperCase() ?? "J"}
+                    </div>
+                    <label className="btn btn-secondary upload-label">
+                      <Camera size={15} /> {profileAvatarUrl ? "Change photo" : "Upload photo"}
+                      <input type="file" accept="image/jpeg,image/png,image/webp,image/avif" hidden disabled={profileBusy} onChange={(event) => { void uploadAvatar(event.target.files?.[0] ?? null); event.currentTarget.value = ""; }} />
+                    </label>
+                    <span className="field-help">JPG, PNG, WebP or AVIF · 5 MB maximum</span>
+                  </div>
+                  <div className="profile-fields">
+                    <label className="account-field">
+                      <span>Display name</span>
+                      <input className="field" value={profileNameDraft} maxLength={80} onChange={(event) => setProfileNameDraft(event.target.value)} placeholder="Your name" />
+                    </label>
+                    <label className="account-field">
+                      <span>Account email</span>
+                      <input className="field" value={userEmail ?? ""} readOnly />
+                    </label>
+                    <div className="profile-save-row">
+                      <button className="btn btn-primary" onClick={() => void saveProfile()} disabled={profileBusy || !userId}>
+                        {profileBusy ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />} Save profile
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="panel settings-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Sign-in & security</h2>
+                    <p>Manage your sign-in details and active sessions.</p>
+                  </div>
+                  <LockKeyhole size={18} className="muted-icon" />
+                </div>
+                <div className="security-form-grid">
+                  <div className="security-form-block">
+                    <div className="security-form-heading"><Mail size={16} /><strong>Change email address</strong></div>
+                    <p>Supabase will ask you to confirm the new address before it becomes active.</p>
+                    <input className="field" type="email" aria-label="New email address" value={emailDraft} onChange={(event) => setEmailDraft(event.target.value)} placeholder="New email address" autoComplete="email" />
+                    <button className="btn btn-secondary" disabled={profileBusy || !emailDraft.trim()} onClick={() => void updateAccountEmail()}>Update email</button>
+                  </div>
+                  <div className="security-form-block">
+                    <div className="security-form-heading"><LockKeyhole size={16} /><strong>Change password</strong></div>
+                    <p>Choose a new password with at least 8 characters.</p>
+                    <input className="field" type="password" aria-label="New password" value={passwordDraft} onChange={(event) => setPasswordDraft(event.target.value)} placeholder="New password" autoComplete="new-password" />
+                    <button className="btn btn-secondary" disabled={profileBusy || passwordDraft.length < 8} onClick={() => void updateAccountPassword()}>Update password</button>
+                  </div>
+                </div>
+                <div className="setting-row security-action-row">
+                  <div><strong>Password recovery</strong><p>Send a password reset link to {userEmail || "your account email"}.</p></div>
+                  <button className="btn btn-secondary" disabled={profileBusy || !userEmail} onClick={() => void sendPasswordReset()}>Send reset link</button>
+                </div>
+                <div className="setting-row security-action-row">
+                  <div><strong>Active sessions</strong><p>Sign out this account on all devices and browsers.</p></div>
+                  <button className="btn btn-danger" disabled={!userId} onClick={() => void signOutEverywhere()}><LogOut size={15} /> Sign out everywhere</button>
+                </div>
+                {profileMessage && <p className="form-message account-message" role="status">{profileMessage}</p>}
+              </section>
+            </div>
+          )}
+
           {view === "settings" && (
             <div className="settings-layout">
               <div className="panel settings-panel">
                 <div className="panel-heading">
                   <div>
-                    <h2>Workspace & appearance</h2>
-                    <p>Keep your workspace comfortable.</p>
+                    <h2>Appearance & personalization</h2>
+                    <p>Choose how DevPilot looks and feels on your devices.</p>
                   </div>
-                  <Settings size={18} className="muted-icon" />
+                  <Palette size={18} className="muted-icon" />
+                </div>
+                <div className="settings-category-label">THEME</div>
+                <div className="setting-row">
+                  <div><strong>Color theme</strong><p>Use a fixed theme or follow your device appearance.</p></div>
+                  <select className="select-field" value={themePreference} disabled={settingsBusy} onChange={(event) => { const next = event.target.value as ThemePreference; setThemePreference(next); void persistUserSettings({ theme: next }); }}>
+                    <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
+                  </select>
+                </div>
+                <div className="settings-category-label">INTERFACE</div>
+                <div className="setting-row">
+                  <div><strong>Compact interface</strong><p>Reduce spacing in lists and panels to fit more on screen.</p></div>
+                  <button className={cx("preference-switch", compactMode && "is-on")} role="switch" aria-label="Compact interface" aria-checked={compactMode} disabled={settingsBusy} onClick={() => { const next = !compactMode; setCompactMode(next); void persistUserSettings({ compact_mode: next }); }}><span /></button>
                 </div>
                 <div className="setting-row">
-                  <div>
-                    <strong>Appearance</strong>
-                    <p>Switch between dark and light mode.</p>
-                  </div>
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => setDark((v) => !v)}
-                  >
-                    {dark ? <Sun size={15} /> : <Moon size={15} />}{" "}
-                    {dark ? "Light mode" : "Dark mode"}
-                  </button>
+                  <div><strong>Reduce motion</strong><p>Limit decorative transitions and movement throughout the app.</p></div>
+                  <button className={cx("preference-switch", reduceMotion && "is-on")} role="switch" aria-label="Reduce motion" aria-checked={reduceMotion} disabled={settingsBusy} onClick={() => { const next = !reduceMotion; setReduceMotion(next); void persistUserSettings({ reduce_motion: next }); }}><span /></button>
                 </div>
+                <div className="settings-category-label">REGIONAL PREFERENCES</div>
                 <div className="setting-row">
-                  <div>
-                    <strong>Daily capacity</strong>
-                    <p>Focused work hours available on a typical day.</p>
-                  </div>
-                  <select
-                    className="select-field"
-                    value={availableHours}
-                    onChange={(e) => {
-                      setAvailableHours(Number(e.target.value));
-                      updatePlan({
-                        availableMinutes: Number(e.target.value) * 60,
-                      });
-                    }}
-                  >
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                      <option key={n} value={n}>
-                        {n} hours
-                      </option>
-                    ))}
+                  <div><strong>Time zone</strong><p>Saved with your account for time-aware features. Existing date-only deadlines keep their current behavior.</p></div>
+                  <select className="select-field" value={timezone} disabled={settingsBusy} onChange={(event) => { void saveTimezone(event.target.value); }}>
+                    <option value="Africa/Nairobi">East Africa Time · Nairobi</option><option value="UTC">UTC</option><option value="Africa/Johannesburg">South Africa · Johannesburg</option><option value="Europe/London">United Kingdom · London</option><option value="Europe/Berlin">Central Europe · Berlin</option><option value="Asia/Dubai">Gulf · Dubai</option><option value="Asia/Kolkata">India · Kolkata</option><option value="America/New_York">US Eastern · New York</option><option value="America/Los_Angeles">US Pacific · Los Angeles</option>
+                  </select>
+                </div>
+                <div className="settings-category-label">PLANNER DEFAULTS</div>
+                <div className="setting-row">
+                  <div><strong>Daily capacity</strong><p>Focused work hours available on a typical day.</p></div>
+                  <select className="select-field" value={availableHours} disabled={settingsBusy} onChange={(event) => { const next = Number(event.target.value); setAvailableHours(next); updatePlan({ availableMinutes: next * 60 }); }}>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n} hours</option>)}
                   </select>
                 </div>
                 <div className="setting-row">
-                  <div>
-                    <strong>Protected buffer</strong>
-                    <p>Keep space for interruptions and unexpected work.</p>
-                  </div>
-                  <select
-                    className="select-field"
-                    value={bufferMinutes}
-                    onChange={(e) => {
-                      setBufferMinutes(Number(e.target.value));
-                      updatePlan({ bufferMinutes: Number(e.target.value) });
-                    }}
-                  >
-                    {[0, 15, 30, 45, 60, 90].map((n) => (
-                      <option key={n} value={n}>
-                        {n} min
-                      </option>
-                    ))}
+                  <div><strong>Protected buffer</strong><p>Keep space for interruptions and unexpected work.</p></div>
+                  <select className="select-field" value={bufferMinutes} disabled={settingsBusy} onChange={(event) => { const next = Number(event.target.value); setBufferMinutes(next); updatePlan({ bufferMinutes: next }); }}>
+                    {[0, 15, 30, 45, 60, 90].map((n) => <option key={n} value={n}>{n} min</option>)}
                   </select>
                 </div>
               </div>
+              <AdvancedDeliverySettings userId={userId} onToast={notify} />
               <div className="panel settings-panel">
                 <div className="panel-heading">
                   <div>
-                    <h2>Account & sync</h2>
-                    <p>Your account and workspace are connected to Supabase.</p>
+                    <h2>Account & synchronization</h2>
+                    <p>Review your cloud connection and account settings.</p>
                   </div>
                   <ShieldCheck size={18} className="muted-icon" />
                 </div>
@@ -3379,39 +3819,16 @@ export default function DevPilot() {
                     </div>
                   </div>
                 )}
-                {userEmail ? (
-                  <>
-                    <div className="auth-form">
-                      <p className="form-message success">
-                        Signed in as <strong>{userEmail}</strong>. Your
-                        workspace is linked to this Supabase account.
-                      </p>
-                    </div>
-                    <div className="setting-row account-signout-row">
-                      <div>
-                        <strong>Sign out of DevPilot</strong>
-                        <p>End this session on this device.</p>
-                      </div>
-                      <button
-                        className="btn btn-danger"
-                        onClick={() => void signOut()}
-                      >
-                        <LogOut size={15} /> Sign out
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="auth-form">
-                    <p className="form-message">
-                      Sign-in is required before the workspace can open.
-                    </p>
-                  </div>
-                )}
+                <div className="setting-row">
+                  <div><strong>{profileName || userEmail || "Account not connected"}</strong><p>{userEmail ? `Signed in as ${userEmail}. Your workspace is protected by Supabase authentication and row-level security.` : "Sign in to manage your account and cloud workspace."}</p></div>
+                  <button className="btn btn-secondary" onClick={() => setViewAndClose("profile")}><UserRound size={15} /> Profile & security</button>
+                </div>
+                {userEmail && <div className="setting-row account-signout-row"><div><strong>Sign out of DevPilot</strong><p>End this session on this device.</p></div><button className="btn btn-danger" onClick={() => void signOut()}><LogOut size={15} /> Sign out</button></div>}
               </div>
               <div className="panel settings-panel">
                 <div className="panel-heading">
                   <div>
-                    <h2>Data portability</h2>
+                    <h2>Workspace data & portability</h2>
                     <p>Back up or move your workspace.</p>
                   </div>
                   <Download size={18} className="muted-icon" />
@@ -3910,6 +4327,10 @@ export default function DevPilot() {
               capture();
             }}
           >
+            <VoiceCaptureButton
+              onTranscript={(transcript) => setCaptureTitle((current) => current ? `${current.trim()} ${transcript}` : transcript)}
+              onMessage={notify}
+            />
             <label>
               What&apos;s on your mind?
               <input
@@ -4418,6 +4839,15 @@ export default function DevPilot() {
           );
         })}
       </nav>
+      <SmartReminderScheduler userId={userId} tasks={data.tasks} onError={notify} />
+      <NotificationCenter
+        open={showNotifications}
+        userId={userId}
+        onClose={() => setShowNotifications(false)}
+        onToast={notify}
+        onUnreadChange={handleNotificationUnreadChange}
+        onOpenNotification={openNotificationSource}
+      />
       {toast && (
         <div className="toast">
           <CheckCircle2 size={17} />

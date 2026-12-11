@@ -1,0 +1,3 @@
+- Task Drawer: Improve task details, editing, subtasks, priorities, deadlines and status management.
+- Project interactions: Better project details, navigation, task relationships and project-level actions.
+- UX polish: Smoother transitions, contextual menus, responsive layouts and GSAP-powered interactions where appropriate.

@@ -55,6 +55,7 @@ import {
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import NotificationCenter from "@/components/NotificationCenter";
+import OnboardingGuide, { type OnboardingDestination } from "@/components/OnboardingGuide";
 import CalendarEvents from "@/components/CalendarEvents";
 import ProductivityInsights, { DailyBriefing } from "@/components/ProductivityIntelligence";
 import AdvancedDeliverySettings from "@/components/AdvancedDeliverySettings";
@@ -230,6 +231,8 @@ export default function DevPilot() {
   const [showReleaseForm, setShowReleaseForm] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState(0);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
   const [showSearch, setShowSearch] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -237,6 +240,7 @@ export default function DevPilot() {
   const [projectMenuId, setProjectMenuId] = useState<string | null>(null);
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const avatarMenuRef = useRef<HTMLDivElement>(null);
+  const contentMotionRef = useRef<HTMLDivElement>(null);
   const notificationScanRef = useRef<string>("");
   const activitySnapshotRef = useRef<AppData | null>(null);
   type ThemePreference = "dark" | "light" | "system";
@@ -330,6 +334,57 @@ export default function DevPilot() {
     document.documentElement.classList.toggle("compact-mode", compactMode);
     document.documentElement.classList.toggle("reduce-motion", reduceMotion);
   }, [themePreference, dark, compactMode, reduceMotion, ready]);
+  // Animate view content after React has committed the new workspace view.
+  // The Web Animations API keeps this dependency-free while respecting the
+  // user's persisted Reduce motion preference.
+  useEffect(() => {
+    if (!ready || reduceMotion) return;
+
+    const root = contentMotionRef.current;
+    if (!root) return;
+
+    const animations: Animation[] = [];
+    const pageSections = Array.from(root.children).filter(
+      (element): element is HTMLElement => element instanceof HTMLElement,
+    );
+
+    pageSections.forEach((element, index) => {
+      animations.push(
+        element.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, 12px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          {
+            duration: 420,
+            delay: Math.min(index * 48, 144),
+            easing: "cubic-bezier(.2,.75,.25,1)",
+            fill: "both",
+          },
+        ),
+      );
+    });
+
+    const statCards = root.querySelectorAll<HTMLElement>(".stat-grid .stat-card");
+    statCards.forEach((element, index) => {
+      animations.push(
+        element.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, 10px, 0) scale(.985)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+          ],
+          {
+            duration: 380,
+            delay: 90 + index * 55,
+            easing: "cubic-bezier(.2,.75,.25,1)",
+            fill: "both",
+          },
+        ),
+      );
+    });
+
+    return () => animations.forEach((animation) => animation.cancel());
+  }, [view, ready, reduceMotion]);
   // Keep in-app views in browser history. On mobile/PWA, otherwise the OS Back
   // action can leave the app because view changes only update React state.
   useEffect(() => {
@@ -479,6 +534,54 @@ export default function DevPilot() {
       listener.subscription.unsubscribe();
     };
   }, []);
+  // First-run guidance is scoped to the authenticated account, not the browser.
+  // It waits until the private cloud workspace has finished hydrating.
+  useEffect(() => {
+    if (!ready || !authChecked || !cloudReady || !userId) {
+      setShowOnboarding(false);
+      return;
+    }
+
+    try {
+      const status = localStorage.getItem(`devpilot-onboarding-v1:${userId}`);
+      if (!status) {
+        setOnboardingStep(0);
+        setShowOnboarding(true);
+      }
+    } catch {
+      // Onboarding remains available from the account menu if storage is blocked.
+    }
+  }, [ready, authChecked, cloudReady, userId]);
+
+  const dismissOnboarding = () => {
+    if (userId) {
+      try {
+        localStorage.setItem(`devpilot-onboarding-v1:${userId}`, "dismissed");
+      } catch {
+        /* The guide can still be dismissed for this session. */
+      }
+    }
+    setShowOnboarding(false);
+  };
+
+  const completeOnboarding = () => {
+    if (userId) {
+      try {
+        localStorage.setItem(`devpilot-onboarding-v1:${userId}`, "completed");
+      } catch {
+        /* Completion is still reflected in the current session. */
+      }
+    }
+    setShowOnboarding(false);
+    notify("You're ready to make DevPilot yours.");
+  };
+
+  const exploreOnboardingDestination = (destination: OnboardingDestination) => {
+    if (destination === "projects") setSelectedProject("all");
+    setViewAndClose(destination);
+    setShowOnboarding(false);
+  };
+
   useEffect(() => {
     if (!ready || !supabase || !userId) return;
     let cancelled = false;
@@ -2184,6 +2287,18 @@ export default function DevPilot() {
                       <div className="avatar-menu-divider" />
                       <button
                         role="menuitem"
+                        className="avatar-menu-item"
+                        onClick={() => {
+                          setOnboardingStep(0);
+                          setShowOnboarding(true);
+                          setAvatarMenuOpen(false);
+                        }}
+                      >
+                        <BookOpen size={15} />
+                        <span>Workspace guide</span>
+                      </button>
+                      <button
+                        role="menuitem"
                         className="avatar-menu-item avatar-menu-signout"
                         onClick={() => {
                           setAvatarMenuOpen(false);
@@ -2200,7 +2315,7 @@ export default function DevPilot() {
             </div>
           </div>
         </header>
-        <div className="content-wrap">
+        <div className="content-wrap" ref={contentMotionRef}>
           <div className="page-heading">
             <div>
               <div className="eyebrow">
@@ -4839,6 +4954,15 @@ export default function DevPilot() {
           );
         })}
       </nav>
+      <OnboardingGuide
+        open={showOnboarding && Boolean(userId) && cloudReady}
+        stepIndex={onboardingStep}
+        onStepChange={setOnboardingStep}
+        onDismiss={dismissOnboarding}
+        onComplete={completeOnboarding}
+        onExplore={exploreOnboardingDestination}
+        userName={profileName || userEmail || "there"}
+      />
       <SmartReminderScheduler userId={userId} tasks={data.tasks} onError={notify} />
       <NotificationCenter
         open={showNotifications}
